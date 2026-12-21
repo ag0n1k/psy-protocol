@@ -10,9 +10,13 @@ PROJECT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
 export PATH="/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
-HEALTH_URL="http://127.0.0.1:8020/"
+HEALTH_URL="${PSY_WATCHDOG_HEALTH_URL:-http://127.0.0.1:8020/}"
 BOT_LABEL="com.psy-protocol.bot"
 LOG_FILE="${PROJECT_DIR}/logs/watchdog.log"
+# Open incident: set when recovery starts, cleared once the API answers again. Without it a
+# chain that came back on its own (orb start timed out, VM finished booting later) would
+# never log "recovery finished" and the incident would look open forever.
+RECOVERY_MARKER="${PROJECT_DIR}/logs/.watchdog_recovering"
 LOG_MAX_BYTES=$((1024 * 1024))
 WAIT_DOCKER_SECONDS=90
 WAIT_API_SECONDS=90
@@ -57,10 +61,16 @@ mkdir -p "${PROJECT_DIR}/logs"
 rotate_log
 
 if api_healthy; then
+    if [[ -f "${RECOVERY_MARKER}" ]]; then
+        log "INFO telegram-bot-api is reachable again"
+        log "INFO recovery finished"
+        rm -f "${RECOVERY_MARKER}"
+    fi
     exit 0
 fi
 
 log "WARN telegram-bot-api unreachable at ${HEALTH_URL}, starting recovery"
+touch "${RECOVERY_MARKER}"
 
 if ! docker_healthy; then
     log "INFO docker daemon is down, running 'orb start'"
@@ -90,3 +100,4 @@ launchctl kickstart -k "gui/$(id -u)/${BOT_LABEL}" >>"${LOG_FILE}" 2>&1 \
     || log "WARN failed to kickstart ${BOT_LABEL}, the bot has to recover on its own retries"
 
 log "INFO recovery finished"
+rm -f "${RECOVERY_MARKER}"
