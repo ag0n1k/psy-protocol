@@ -34,6 +34,7 @@ from psy_protocol.usage_stats import (
     EVENT_PROCESSED,
     EVENT_REJECTED,
     EVENT_TEXT_DOCX,
+    describe_error,
     format_report,
     load_events,
     record_event,
@@ -891,11 +892,12 @@ async def run_pipeline_and_send(
             duration_sec=round(time.monotonic() - started_at, 1),
         )
         return True
-    except Exception:
+    except Exception as exc:
         _finish_progress(progress, success=False)
         record_event(
             EVENT_PROCESSED, chat_id, ok=False, source=source,
             duration_sec=round(time.monotonic() - started_at, 1),
+            error=describe_error(exc),
         )
         logging.exception("Pipeline failed for chat_id=%s", chat_id)
         try:

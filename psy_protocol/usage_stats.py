@@ -13,6 +13,8 @@ EVENT_TEXT_DOCX = 'text_docx'
 EVENT_CONSENT = 'consent'
 EVENT_REJECTED = 'rejected'
 
+ERROR_TEXT_LIMIT = 120
+
 
 def user_key(chat_id: int) -> str:
     """Стабильный псевдоним чата: считаем уникальных, не храня сам chat_id."""
@@ -38,6 +40,15 @@ def record_event(
             f.write(f'{json.dumps(payload, ensure_ascii=False)}\n')
     except OSError:
         logging.warning('Failed to record usage event %s', event, exc_info=True)
+
+
+def describe_error(exc: BaseException) -> str:
+    """Тип исключения и первая строка сообщения — для поля error в событии."""
+    lines = str(exc).strip().splitlines()
+    text = type(exc).__name__
+    if lines:
+        text = f'{text}: {lines[0]}'
+    return text[:ERROR_TEXT_LIMIT]
 
 
 def load_events(path: Path = EVENTS_FILE) -> List[Dict[str, Any]]:
@@ -110,14 +121,14 @@ def _format_minutes(seconds: Optional[float]) -> str:
     return f'{seconds / 60:.1f} мин'
 
 
-def _format_window(title: str, summary: Dict[str, Any]) -> str:
+def _format_window(title: str, summary: Dict[str, Any], show_failed: bool = True) -> str:
     total = summary['processed'] + summary['failed']
     if not total and not summary['text_docx']:
         return f'<b>{title}</b>\nпусто'
     lines = [
         f'<b>{title}</b>',
         f'обработок: {summary["processed"]}'
-        + (f' (ошибок: {summary["failed"]})' if summary['failed'] else ''),
+        + (f' (ошибок: {summary["failed"]})' if show_failed and summary['failed'] else ''),
         f'пользователей: {summary["users"]}',
     ]
     if summary['text_docx']:
@@ -148,7 +159,11 @@ def format_report(
         ('30 дней', now - datetime.timedelta(days=30)),
         ('Всё время', None),
     ]
-    blocks = [_format_window(title, summarize(events, since)) for title, since in windows]
+    # старые инциденты не должны висеть в общем итоге вечно — ошибки видны только в окнах
+    blocks = [
+        _format_window(title, summarize(events, since), show_failed=since is not None)
+        for title, since in windows
+    ]
 
     first = min((ts for ts in (_parse_ts(e) for e in events) if ts), default=None)
     footer = f'\n\nучёт с {first.strftime("%d.%m.%Y")}' if first else ''
