@@ -2,6 +2,7 @@ import datetime
 import hashlib
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -14,6 +15,10 @@ EVENT_CONSENT = 'consent'
 EVENT_REJECTED = 'rejected'
 
 ERROR_TEXT_LIMIT = 120
+# в путях рабочих каталогов и в самих сообщениях бывает chat_id, а сюда он попасть не должен:
+# файл статистики не чистят ни TTL, ни /forget
+PATH_RE = re.compile(r'[^\s\'"]*/[^\s\'"]*')
+LONG_NUMBER_RE = re.compile(r'\d{5,}')
 
 
 def user_key(chat_id: int) -> str:
@@ -47,7 +52,8 @@ def describe_error(exc: BaseException) -> str:
     lines = str(exc).strip().splitlines()
     text = type(exc).__name__
     if lines:
-        text = f'{text}: {lines[0]}'
+        message = LONG_NUMBER_RE.sub('<id>', PATH_RE.sub('<path>', lines[0]))
+        text = f'{text}: {message}'
     return text[:ERROR_TEXT_LIMIT]
 
 

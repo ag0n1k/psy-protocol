@@ -34,6 +34,14 @@ class DescribeErrorTest(unittest.TestCase):
     def test_describe_error_truncates_to_120(self):
         self.assertEqual(len(describe_error(ValueError('x' * 500))), 120)
 
+    def test_describe_error_redacts_paths_and_ids(self):
+        exc = FileNotFoundError(
+            "No such file: 'transcripts/telegram_temp/123456789_42/audio.ogg' for 123456789",
+        )
+        text = describe_error(exc)
+        self.assertNotIn('123456789', text)
+        self.assertEqual(text, "FileNotFoundError: No such file: '<path>' for <id>")
+
     def test_describe_error_empty_message(self):
         self.assertEqual(describe_error(KeyError()), 'KeyError')
 
