@@ -12,6 +12,9 @@ from ..diarization import (
 from ..io_utils import load_json, save_json
 from ..models import DiarizationResult
 
+# Поднимать при каждом изменении логики диаризации: иначе старые кэши останутся в силе.
+DIARIZATION_CACHE_METHOD = 'embedding_clustering_v5'
+
 
 def _serialize_segments(segments: List[SpeakerSegment]) -> list:
     return [{'start': s.start, 'end': s.end, 'speaker': s.speaker} for s in segments]
@@ -35,7 +38,7 @@ def _is_diarization_cache_valid(payload: dict, opts) -> bool:
     if params.get('sandwich_max_duration') != opts.sandwich_max_duration:
         return False
     return (
-        payload.get('method') == 'embedding_clustering_v4'
+        payload.get('method') == DIARIZATION_CACHE_METHOD
         and params.get('silence_threshold') == opts.silence_threshold
         and params.get('min_segment_duration') == opts.min_segment_duration
         and params.get('embedding_model') == opts.speaker_embedding_model
@@ -57,7 +60,8 @@ def _run_mlx_diarization(
         raw_payload = load_json(raw_path)
         raw_params = raw_payload.get('params', {})
         if (
-            raw_params.get('diarization_method') == opts.diarization_method
+            raw_payload.get('method') == DIARIZATION_CACHE_METHOD
+            and raw_params.get('diarization_method') == opts.diarization_method
             and raw_params.get('silence_threshold') == opts.silence_threshold
             and raw_params.get('min_segment_duration') == opts.min_segment_duration
             and raw_params.get('chunk_size') == opts.chunk_size
@@ -81,6 +85,7 @@ def _run_mlx_diarization(
             silence_threshold=opts.silence_threshold,
         )
         save_json(raw_path, {
+            'method': DIARIZATION_CACHE_METHOD,
             'segments': _serialize_segments(raw_segments),
             'params': {
                 'diarization_method': opts.diarization_method,
@@ -121,7 +126,7 @@ def _run_mlx_diarization(
     )
     logging.info('Diarization: segments after post-processing %d', len(segments))
     save_json(save_path, {
-        'method': 'embedding_clustering_v4',
+        'method': DIARIZATION_CACHE_METHOD,
         'segments': _serialize_segments(segments),
         'params': params,
     })
@@ -149,7 +154,7 @@ def run_diarization(
             segments = _deserialize_segments(payload.get('segments', []))
             return DiarizationResult(
                 segments=segments,
-                method=payload.get('method', 'embedding_clustering_v4'),
+                method=payload.get('method', DIARIZATION_CACHE_METHOD),
                 params=payload.get('params', {}),
             )
 
@@ -158,6 +163,6 @@ def run_diarization(
     )
     return DiarizationResult(
         segments=segments,
-        method='embedding_clustering_v4',
+        method=DIARIZATION_CACHE_METHOD,
         params=params,
     )

@@ -215,10 +215,8 @@ class PyannoteSegmentationModel(nn.Module):
             h_bwd = h_bwd[:, ::-1, :]
             h = mx.concatenate([h_fwd, h_bwd], axis=-1)
 
-        h = self.linear1(h)
-        h = mx.maximum(h, 0)
-        h = self.linear2(h)
-        h = mx.maximum(h, 0)
+        h = nn.leaky_relu(self.linear1(h))
+        h = nn.leaky_relu(self.linear2(h))
         logits = self.classifier(h)
         return nn.log_softmax(logits, axis=-1)
 
@@ -417,15 +415,15 @@ def process_audio_chunks(
 
         if start == 0:
             all_logits.append(logits[0])
-            frame_duration = (end - start) / sr / logits.shape[1]
+            frame_duration = chunk_size / sr / logits.shape[1]
             for i in range(logits.shape[1]):
                 frame_times.append(current_time + i * frame_duration)
         else:
             overlap_frames = int(logits.shape[1] * overlap / chunk_size)
             all_logits.append(logits[0, overlap_frames:])
-            frame_duration = (end - start) / sr / logits.shape[1]
+            frame_duration = chunk_size / sr / logits.shape[1]
             for i in range(overlap_frames, logits.shape[1]):
-                frame_times.append(current_time + (i - overlap_frames) * frame_duration)
+                frame_times.append(current_time + i * frame_duration)
 
         start += chunk_size - overlap
         current_time = start / sr
@@ -444,7 +442,8 @@ def logits_to_segments(
         return []
 
     probs = mx.softmax(logits, axis=-1)
-    predictions = np.array(mx.argmax(probs, axis=-1))
+    predictions = np.array(mx.argmax(probs, axis=-1)).astype(np.int64)
+    predictions[predictions == 0] = -1
     confidences = np.array(mx.max(probs, axis=-1))
     if silence_threshold > 0:
         predictions = np.where(confidences < silence_threshold, -1, predictions)
