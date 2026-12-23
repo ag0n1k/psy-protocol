@@ -68,22 +68,13 @@ DONATE_INTRO = (
     'всё бесплатно и остаётся бесплатным.'
 )
 
-PRESETS: Dict[str, Dict[str, Any]] = {
-    "other_approach": {
-        "label": "🎙 Попробовать иначе",
-        "transcription_method": "qwen_asr",
-    },
-    "swap": {
-        "label": "🔄 Поменять К↔Т",
-        "swap_roles": True,
-    },
-    "raw_text": {
-        "label": "📄 Сырой текст",
-    },
-    "timed": {
-        "label": "⏱ С таймкодами",
-    },
+PRESET_LABELS = {
+    'other_approach': '🎙 Попробовать иначе',
+    'swap': '🔄 Поменять К↔Т',
+    'raw_text': '📄 Сырой текст',
+    'timed': '⏱ С таймкодами',
 }
+OTHER_TRANSCRIPTION_METHOD = {'gigaam': 'whisper', 'whisper': 'gigaam'}
 
 CONSENT_TEMPLATE = """📋 <b>Пользовательское соглашение</b>
 
@@ -124,7 +115,7 @@ class QueueTicket:
 class JobSession:
     work_dir: Path
     audio_path: Path
-    base_options: ProcessingOptions
+    options: ProcessingOptions  # настройки результата, который пользователь видел последним
     created_at: float
 
 
@@ -407,12 +398,14 @@ def build_processing_options(
     return options
 
 
-def apply_preset(base_opts: Any, preset_key: str) -> Any:
-    opts = copy.copy(base_opts)
-    overrides = {k: v for k, v in PRESETS[preset_key].items() if k != "label"}
-    for key, val in overrides.items():
-        setattr(opts, key, val)
-    return opts
+def apply_preset(options: ProcessingOptions, preset_key: str) -> ProcessingOptions:
+    """Настройки повтора относительно последнего показанного результата; оба пресета обратимы."""
+    options = copy.copy(options)
+    if preset_key == 'other_approach':
+        options.transcription_method = OTHER_TRANSCRIPTION_METHOD[options.transcription_method]
+    elif preset_key == 'swap':
+        options.swap_roles = not options.swap_roles
+    return options
 
 
 def build_consent_keyboard() -> InlineKeyboardMarkup:
@@ -504,21 +497,21 @@ def build_retry_keyboard() -> InlineKeyboardMarkup:
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text=PRESETS['other_approach']['label'],
+                    text=PRESET_LABELS['other_approach'],
                     callback_data='retry:other_approach',
                 ),
                 InlineKeyboardButton(
-                    text=PRESETS['swap']['label'],
+                    text=PRESET_LABELS['swap'],
                     callback_data='retry:swap',
                 ),
             ],
             [
                 InlineKeyboardButton(
-                    text=PRESETS['timed']['label'],
+                    text=PRESET_LABELS['timed'],
                     callback_data='retry:timed',
                 ),
                 InlineKeyboardButton(
-                    text=PRESETS['raw_text']['label'],
+                    text=PRESET_LABELS['raw_text'],
                     callback_data='retry:raw_text',
                 ),
             ],
@@ -628,6 +621,8 @@ def save_sessions() -> None:
             'work_dir': str(session.work_dir),
             'audio_path': str(session.audio_path),
             'created_at': session.created_at,
+            'transcription_method': session.options.transcription_method,
+            'swap_roles': session.options.swap_roles,
         }
         for chat_id, session in job_sessions.items()
     ]
@@ -641,7 +636,7 @@ def save_sessions() -> None:
 
 
 def load_sessions(settings: TelegramSettings) -> None:
-    """Восстановить сессии; ProcessingOptions пересобираются из путей, они детерминированы."""
+    """Восстановить сессии; остальные поля ProcessingOptions пересобираются из путей."""
     if not SESSIONS_FILE.exists():
         return
     try:
@@ -657,14 +652,19 @@ def load_sessions(settings: TelegramSettings) -> None:
         if not audio_path.exists():
             cleanup_work_dir(work_dir)
             continue
+        options = build_processing_options(
+            settings,
+            output_docx=work_dir / 'result.docx',
+            cache_dir=work_dir / 'cache',
+        )
+        options.transcription_method = item.get(
+            'transcription_method', options.transcription_method,
+        )
+        options.swap_roles = item.get('swap_roles', options.swap_roles)
         job_sessions[int(item['chat_id'])] = JobSession(
             work_dir=work_dir,
             audio_path=audio_path,
-            base_options=build_processing_options(
-                settings,
-                output_docx=work_dir / 'result.docx',
-                cache_dir=work_dir / 'cache',
-            ),
+            options=options,
             created_at=float(item['created_at']),
         )
         restored += 1
@@ -1140,7 +1140,7 @@ async def process_and_reply(message: Message, bot: Bot, settings: TelegramSettin
             job_sessions[chat_id] = JobSession(
                 work_dir=work_dir,
                 audio_path=audio_path,
-                base_options=options,
+                options=options,
                 created_at=time.time(),
             )
             save_sessions()
@@ -1177,7 +1177,7 @@ async def handle_retry_callback(
 
     data = callback.data or ''
     preset_key = data.split(':', 1)[1] if ':' in data else ''
-    if preset_key not in PRESETS:
+    if preset_key not in PRESET_LABELS:
         logging.warning('Unknown retry preset in callback data: %r', data)
         await callback.message.answer('Неизвестное действие, отправьте аудио заново.')
         return
@@ -1207,7 +1207,7 @@ async def handle_retry_callback(
         return
 
     if preset_key in ('raw_text', 'timed'):
-        transcript_dir = Path(session.base_options.transcript_dir) / session.audio_path.stem
+        transcript_dir = Path(session.options.transcript_dir) / session.audio_path.stem
         file_map = {
             'raw_text': transcript_dir / 'transcript.txt',
             'timed': transcript_dir / 'timed_dialogue.txt',
@@ -1219,13 +1219,11 @@ async def handle_retry_callback(
             await callback.message.answer('Файл не найден, отправьте аудио заново.')
         return
 
-    opts = apply_preset(session.base_options, preset_key)
-    # Reuse same output_docx path (overwrites previous result)
-    opts.output_docx = session.base_options.output_docx
+    opts = apply_preset(session.options, preset_key)
 
     status_message = await _run_with_retries(
         lambda: callback.message.answer(
-            f"⏳ Повторная обработка ({PRESETS[preset_key]['label']})…"
+            f"⏳ Повторная обработка ({PRESET_LABELS[preset_key]})…"
         ),
         operation='send retry status',
     )
@@ -1246,7 +1244,10 @@ async def handle_retry_callback(
         processing_chats.discard(chat_id)
         active_work_dirs.discard(session.work_dir)
 
-    if not success:
+    if success:
+        session.options = opts
+        save_sessions()
+    else:
         logging.error("Failed to retry audio processing for chat_id=%s preset=%s", chat_id, preset_key)
         await callback.message.answer(
             "Извините, не получилось обработать аудио при повторной попытке 😔"

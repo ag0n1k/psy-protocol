@@ -6,7 +6,7 @@ from psy_protocol.pipeline import ProcessingOptions
 from psy_protocol.stages.alignment_stage import run_alignment
 
 try:
-    from bot import apply_preset
+    from bot import PRESET_LABELS, apply_preset
 except ModuleNotFoundError as exc:
     if exc.name != 'aiogram':
         raise
@@ -51,9 +51,29 @@ class RetryPresetsTest(unittest.TestCase):
                 after = _roles(apply_preset(self.base, 'swap'), turns)
                 self.assertEqual(after, [opposite[role] for role in before])
 
-    def test_other_approach_uses_another_recognition_method(self):
+    def test_other_approach_uses_another_recognition_method_and_returns_back(self):
         retried = apply_preset(self.base, 'other_approach')
-        self.assertNotEqual(retried.transcription_method, self.base.transcription_method)
+        self.assertEqual(retried.transcription_method, 'whisper')
+        returned = apply_preset(retried, 'other_approach')
+        self.assertEqual(returned.transcription_method, self.base.transcription_method)
+
+    def test_second_swap_restores_roles(self):
+        swapped = apply_preset(self.base, 'swap')
+        self.assertTrue(swapped.swap_roles)
+        self.assertFalse(apply_preset(swapped, 'swap').swap_roles)
+
+    def test_swapped_roles_survive_another_recognition(self):
+        retried = apply_preset(apply_preset(self.base, 'swap'), 'other_approach')
+        self.assertTrue(retried.swap_roles)
+
+    def test_shown_result_settings_are_not_changed_in_place(self):
+        apply_preset(self.base, 'swap')
+        self.assertFalse(self.base.swap_roles)
+
+    def test_buttons_do_not_name_recognition_engines(self):
+        labels = ' '.join(PRESET_LABELS.values()).lower()
+        for name in ('gigaam', 'whisper', 'qwen'):
+            self.assertNotIn(name, labels)
 
 
 if __name__ == '__main__':

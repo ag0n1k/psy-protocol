@@ -477,15 +477,16 @@ psy_protocol/
 ├── config.py                   # Константы: модели, шрифты, отступы, дефолты LLM
 ├── models.py                   # Dataclass-ы: AsrResult, DiarizationResult, Replica, AlignmentResult, LlmResult
 ├── stages/
-│   ├── asr.py                  # Stage 1: транскрибация (Whisper-MLX / Qwen3-ASR) с кэшем
-│   ├── diarization_stage.py    # Stage 2: диаризация (pyannote-MLX + SpeechBrain эмбеддинги)
+│   ├── diarization_stage.py    # Stage 1: диаризация (pyannote-MLX + SpeechBrain эмбеддинги)
+│   ├── asr.py                  # Stage 2: транскрибация (GigaAM / Whisper-MLX), кэш на движок
 │   ├── alignment_stage.py      # Stage 3: выравнивание ASR + диаризация → реплики с ролями
 │   ├── llm_stage.py            # Stage 4: LLM-улучшение (role_validation, text_correction, analysis)
 │   └── output_stage.py         # Stage 5: генерация DOCX + TXT
 ├── alignment.py                # Низкоуровневое выравнивание слов/сегментов со спикерами
 ├── diarization.py              # MLX-диаризация, кластеризация эмбеддингов, пост-процессинг
+├── gigaam_transcribe.py        # GigaAM-v4 через onnx-asr (CPU): основной движок
 ├── whisper_transcribe.py       # Обёртка mlx_whisper с прогресс-колбэком
-├── qwen_transcribe.py          # Qwen3-ASR альтернатива Whisper
+├── qwen_transcribe.py          # Qwen3-ASR, доступен только из CLI
 ├── audio_preprocess.py         # ffmpeg-нормализация (16kHz mono)
 ├── roles.py                    # Маппинг SPEAKER_XX → К/Т (по объёму речи)
 ├── text_postprocess.py         # Очистка текста: повторы, ghost words, филлеры
@@ -499,23 +500,31 @@ psy_protocol/
 
 ```
 Аудио → [Stage 0: ffmpeg preprocess] →
-  Stage 1 (ASR): Whisper-MLX или Qwen3-ASR → AsrResult
-  Stage 2 (Diarization): pyannote-MLX + SpeechBrain → DiarizationResult
+  Stage 1 (Diarization): pyannote-MLX + SpeechBrain → DiarizationResult (спикеры + участки речи)
+  Stage 2 (ASR): GigaAM-v4 по участкам речи (или Whisper-MLX целиком) → AsrResult
   Stage 3a (Alignment): ASR + Diarization → AlignmentResult (unremerged реплики с ролями)
   Stage 4 (LLM, опционально): OpenAI SDK → LMStudio → LlmResult
   Stage 3b (Merge): склейка соседних реплик одной роли
   Stage 5 (Output): DOCX + TXT
 ```
 
-Все промежуточные результаты кэшируются в `transcripts/<audio_stem>/`.
+Диаризация идёт первой: GigaAM принимает только короткие фрагменты, их границы — паузы,
+найденные сегментацией. Участки речи берутся до отсева сегментов короче 0,5 с, иначе
+теряются короткие реплики.
+
+Все промежуточные результаты кэшируются в `transcripts/<audio_stem>/`. У каждого движка свой
+`transcript_<method>.json`; `transcript.txt`, `sentences.txt`, `asr_result.json` описывают
+последний прогон.
 
 ## Telegram-бот (bot.py)
 
 - Принимает голосовые, аудио и документы. Видео и кружки сознательно не обрабатываем
 - Текстовые файлы с форматом `К: ... / Т: ...` → парсинг → DOCX (без аудио-пайплайна)
 - Аудио → полный пайплайн с прогресс-баром в сообщении
-- Пресеты повторной обработки: swap К↔Т (инвертирует автоматически определённые роли),
-  «Попробовать иначе» (распознавание через Qwen3-ASR вместо Whisper), сырой текст, таймкоды
+- Кнопки под результатом: «Попробовать иначе» (GigaAM ↔ Whisper), К↔Т (инвертирует
+  автоматически определённые роли), сырой текст, таймкоды. Первые две обратимы повторным
+  нажатием; все работают с результатом, который пользователь видел последним
+  (`JobSession.options`). Названия движков пользователю не показываем
 - Семафор на 1 параллельный пайплайн; остальные ждут в FIFO-очереди (`pipeline_queue`)
   и видят свою позицию в статусном сообщении. Больше `PSY_MAX_QUEUE_LENGTH` ожидающих —
   новые файлы отклоняются до скачивания
@@ -528,8 +537,8 @@ psy_protocol/
   сессии и осиротевшие каталоги; каталоги задач в работе защищены `active_work_dirs`.
   Срок подставляется в текст соглашения (`CONSENT_TEMPLATE` → `build_consent_text()`),
   чтобы обещание пользователю не разъезжалось с поведением уборщика
-- Сессии переживают рестарт: `transcripts/telegram_temp/sessions.json`, `ProcessingOptions`
-  пересобираются из путей. Сессия с пропавшим аудио отбрасывается при загрузке
+- Сессии переживают рестарт: `transcripts/telegram_temp/sessions.json` хранит пути, движок и
+  признак смены ролей, остальные `ProcessingOptions` пересобираются. Сессия с пропавшим аудио отбрасывается при загрузке
 - Любое сообщение без медиа (`/start` или произвольный текст) → приветствие или просьба принять соглашение
 - Учёт использования: каждое событие пишется строкой в `stats/events.jsonl`
   (`psy_protocol/usage_stats.py`), chat_id хранится хешем. `/stats` показывает свод за
@@ -578,6 +587,7 @@ python main.py --audio file.wav               # legacy (= full)
 ## Зависимости
 
 ```
+onnx-asr, onnxruntime                   # GigaAM-v4
 mlx-whisper, mlx-audio, mlx, mlx-lm    # Apple Silicon ML
 numpy, torch, torchaudio, torchcodec   # Числовые + аудио
 speechbrain                             # Спикер-эмбеддинги
