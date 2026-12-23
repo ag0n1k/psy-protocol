@@ -2,6 +2,7 @@ import logging
 from pathlib import Path
 from typing import Callable
 
+from ..config import WHISPER_DECODING_OPTIONS
 from ..io_utils import load_json, save_json, save_text
 from ..models import AsrResult, AsrSegment, AsrWord
 from ..text_outputs import save_sentences_txt
@@ -24,15 +25,18 @@ def run_asr(
 
     use_word_timestamps = opts.word_timestamps
 
+    transcript_meta = {
+        'transcription_method': opts.transcription_method,
+        'whisper_model': opts.whisper_model,
+        'word_timestamps': use_word_timestamps,
+        'decoding_options': WHISPER_DECODING_OPTIONS,
+    }
+
     cache_valid = transcript_json_path.exists() and not opts.force_whisper
     if cache_valid:
-        if transcript_meta_path.exists():
-            cached_meta = load_json(transcript_meta_path)
-            if cached_meta.get('transcription_method') != opts.transcription_method:
-                logging.info('Transcription method changed, invalidating cache')
-                cache_valid = False
-        else:
-            logging.info('Transcription meta missing, invalidating cache')
+        cached_meta = load_json(transcript_meta_path) if transcript_meta_path.exists() else None
+        if cached_meta != transcript_meta:
+            logging.info('Transcription settings changed or unknown, invalidating cache')
             cache_valid = False
 
     if cache_valid:
@@ -54,17 +58,17 @@ def run_asr(
             progress_callback=transcription_progress,
         )
         save_json(transcript_json_path, whisper_result)
-        save_json(transcript_meta_path, {'transcription_method': opts.transcription_method})
+        save_json(transcript_meta_path, transcript_meta)
         logging.info('Transcription: cache saved %s', transcript_json_path)
         emit('whisper', 80.0, 'Transcription completed')
 
-    if opts.force_whisper or not transcript_txt_path.exists():
-        save_text(transcript_txt_path, whisper_result.get('text', ''))
-        logging.info('Whisper: transcript saved %s', transcript_txt_path)
+    # Пишем и при чтении из кэша: этот же файл перезаписывает повторный прогон через Qwen.
+    save_text(transcript_txt_path, whisper_result.get('text', ''))
+    logging.info('Whisper: transcript saved %s', transcript_txt_path)
 
     whisper_segments = whisper_result.get('segments', [])
 
-    if opts.force_whisper or not whisper_segments_path.exists():
+    if not cache_valid or not whisper_segments_path.exists():
         save_json(whisper_segments_path, {'segments': whisper_segments})
         logging.info('Whisper: segments saved %s', whisper_segments_path)
     else:
@@ -72,7 +76,7 @@ def run_asr(
         whisper_segments_payload = load_json(whisper_segments_path)
         whisper_segments = whisper_segments_payload.get('segments', [])
 
-    if opts.force_whisper or not sentences_txt_path.exists():
+    if not cache_valid or not sentences_txt_path.exists():
         save_sentences_txt(sentences_txt_path, whisper_segments)
         logging.info('Sentences TXT: %s', sentences_txt_path)
 

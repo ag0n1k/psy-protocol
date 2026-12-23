@@ -5,6 +5,8 @@ import importlib
 
 import mlx_whisper
 
+from .config import WHISPER_DECODING_OPTIONS
+
 
 def transcribe_audio(
     audio_path: str,
@@ -19,6 +21,7 @@ def transcribe_audio(
             path_or_hf_repo=model_path,
             word_timestamps=word_timestamps,
             verbose=False,
+            **WHISPER_DECODING_OPTIONS,
         )
 
     transcribe_module = importlib.import_module(mlx_whisper.transcribe.__module__)
@@ -48,6 +51,7 @@ def transcribe_audio(
             path_or_hf_repo=model_path,
             word_timestamps=word_timestamps,
             verbose=False,
+            **WHISPER_DECODING_OPTIONS,
         )
     finally:
         transcribe_module.tqdm.tqdm = original_tqdm

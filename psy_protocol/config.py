@@ -1,4 +1,6 @@
 DEFAULT_WHISPER_MODEL = "~/.cache/mlx/large-v3-turbo"
+# С контекстом предыдущего окна Whisper может зациклиться на одном слове до конца записи.
+WHISPER_DECODING_OPTIONS = {'language': 'ru', 'condition_on_previous_text': False}
 DEFAULT_QWEN_ASR_MODEL = 'mlx-community/Qwen3-ASR-1.7B-8bit'
 DEFAULT_QWEN_ASR_LANGUAGE = 'Russian'
 DEFAULT_TRANSCRIPTION_METHOD = 'whisper' #'qwen_asr'
