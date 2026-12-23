@@ -1,11 +1,11 @@
 # psy-protocol
 
-CLI tool to transcribe audio with Whisper-MLX, diarize speakers with the
-`pyannote-segmentation-3.0-mlx` model, and generate `.docx` + dialogue `.txt`.
+CLI tool to diarize speakers with the `pyannote-segmentation-3.0-mlx` model, transcribe
+Russian speech with GigaAM-v4 (or Whisper-MLX), and generate `.docx` + dialogue `.txt`.
 
 ## Setup
 
-- Install ffmpeg (required by Whisper):
+- Install ffmpeg (required to decode audio):
   - macOS: `brew install ffmpeg`
 - Install dependencies:
   - `python -m pip install -r requirements.txt`
@@ -13,7 +13,7 @@ CLI tool to transcribe audio with Whisper-MLX, diarize speakers with the
 ## Usage
 
 ```sh
-python app.py --audio /path/to/audio.wav
+python main.py --audio /path/to/audio.wav
 ```
 
 https://huggingface.co/mlx-community/pyannote-segmentation-3.0-mlx
@@ -23,13 +23,14 @@ Outputs:
 - `<audio>.docx` (filled table)
 - `<audio>.txt` (dialogue with roles)
 - `transcripts/<audio-stem>/transcript.txt`
-- `transcripts/<audio-stem>/transcript.json`
-- `transcripts/<audio-stem>/whisper_segments.json`
+- `transcripts/<audio-stem>/transcript_<method>.json`
 - `transcripts/<audio-stem>/diarization.json`
 - `transcripts/<audio-stem>/diarization_post.json`
 
 ## Common options
 
+- Transcribe with Whisper instead of GigaAM:
+  - `--transcription-method whisper`
 - Use a local Whisper model path:
   - `--whisper-model ~/.cache/mlx/large-v3-turbo`
 - Override diarization model weights:

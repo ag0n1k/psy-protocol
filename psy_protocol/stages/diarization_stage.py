@@ -13,7 +13,7 @@ from ..io_utils import load_json, save_json
 from ..models import DiarizationResult
 
 # Поднимать при каждом изменении логики диаризации: иначе старые кэши останутся в силе.
-DIARIZATION_CACHE_METHOD = 'embedding_clustering_v5'
+DIARIZATION_CACHE_METHOD = 'embedding_clustering_v6'
 
 
 def _serialize_segments(segments: List[SpeakerSegment]) -> list:
@@ -52,7 +52,7 @@ def _run_mlx_diarization(
     transcript_dir: Path,
     save_path: Path,
     emit: Callable,
-) -> List[SpeakerSegment]:
+) -> DiarizationResult:
     raw_path = transcript_dir / 'diarization.json'
     raw_segments = None
 
@@ -69,24 +69,28 @@ def _run_mlx_diarization(
         ):
             logging.info('Diarization: raw segments from cache %s', raw_path)
             raw_segments = _deserialize_segments(raw_payload.get('segments', []))
-            emit('diarization', 86.0, 'Loaded raw diarization segments')
+            speech_regions = raw_payload.get('speech_regions', [])
+            emit('diarization', 40.0, 'Loaded raw diarization segments')
         else:
             logging.info('Diarization: raw cache params mismatch, re-running segmentation')
 
     if raw_segments is None:
         logging.info('Diarization: running MLX segmentation')
-        emit('diarization', 86.0, 'Running diarization segmentation')
-        raw_segments = diarize_audio_mlx(
+        raw_segments, speech_regions = diarize_audio_mlx(
             str(processed_audio_path),
             opts.diarization_model,
             min_duration=opts.min_segment_duration,
             chunk_size=opts.chunk_size,
             overlap=opts.overlap,
             silence_threshold=opts.silence_threshold,
+            progress_callback=lambda percent: emit(
+                'diarization', 8.0 + 0.32 * percent, f'Segmentation {int(percent)}%',
+            ),
         )
         save_json(raw_path, {
             'method': DIARIZATION_CACHE_METHOD,
             'segments': _serialize_segments(raw_segments),
+            'speech_regions': speech_regions,
             'params': {
                 'diarization_method': opts.diarization_method,
                 'silence_threshold': opts.silence_threshold,
@@ -99,7 +103,7 @@ def _run_mlx_diarization(
 
     waveform, sample_rate = load_audio(str(processed_audio_path))
     logging.info('Diarization: raw segments count %d', len(raw_segments))
-    emit('diarization', 90.0, 'Clustering speaker segments')
+    emit('diarization', 40.0, 'Clustering speaker segments')
     segments = cluster_segments_by_embeddings(
         waveform,
         sample_rate,
@@ -125,14 +129,16 @@ def _run_mlx_diarization(
         sandwich_max_duration=opts.sandwich_max_duration,
     )
     logging.info('Diarization: segments after post-processing %d', len(segments))
-    save_json(save_path, {
-        'method': DIARIZATION_CACHE_METHOD,
-        'segments': _serialize_segments(segments),
-        'params': params,
-    })
+    result = DiarizationResult(
+        segments=segments,
+        method=DIARIZATION_CACHE_METHOD,
+        params=params,
+        speech_regions=speech_regions,
+    )
+    save_json(save_path, result.to_dict())
     logging.info('Diarization: post-processing saved %s', save_path)
-    emit('diarization', 92.0, 'Diarization post-processing saved')
-    return segments, params
+    emit('diarization', 55.0, 'Diarization post-processing saved')
+    return result
 
 
 def run_diarization(
@@ -143,26 +149,14 @@ def run_diarization(
 ) -> DiarizationResult:
     """Run diarization with caching. Returns DiarizationResult."""
     diarization_post_path = cache_dir / 'diarization_post.json'
-    emit('diarization', 82.0, 'Starting diarization')
+    emit('diarization', 8.0, 'Starting diarization')
     logging.info('Diarization method: %s', opts.diarization_method)
 
     if diarization_post_path.exists() and not opts.force_diarization:
         payload = load_json(diarization_post_path)
         if _is_diarization_cache_valid(payload, opts):
             logging.info('Diarization: loading from cache %s', diarization_post_path)
-            emit('diarization', 92.0, 'Diarization loaded from cache')
-            segments = _deserialize_segments(payload.get('segments', []))
-            return DiarizationResult(
-                segments=segments,
-                method=payload.get('method', DIARIZATION_CACHE_METHOD),
-                params=payload.get('params', {}),
-            )
+            emit('diarization', 55.0, 'Diarization loaded from cache')
+            return DiarizationResult.from_dict(payload)
 
-    segments, params = _run_mlx_diarization(
-        opts, audio_path, cache_dir, diarization_post_path, emit,
-    )
-    return DiarizationResult(
-        segments=segments,
-        method=DIARIZATION_CACHE_METHOD,
-        params=params,
-    )
+    return _run_mlx_diarization(opts, audio_path, cache_dir, diarization_post_path, emit)

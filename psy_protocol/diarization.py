@@ -2,7 +2,7 @@ import logging
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import mlx.core as mx
 import mlx.nn as nn
@@ -21,6 +21,14 @@ from .config import (
     DEFAULT_EMBEDDING_N_MFCC,
     DEFAULT_KMEANS_ITERS,
 )
+
+NON_SPEECH_CLASS = 0
+SPEECH_START_PROBABILITY = 0.5
+SPEECH_END_PROBABILITY = 0.35
+SPEECH_JOIN_PAUSE = 0.7
+SPEECH_PADDING = 0.2
+SPEECH_CUT_SMOOTHING = 0.2
+SPEECH_REGION_MAX_DURATION = 28.0
 
 
 @dataclass
@@ -394,6 +402,7 @@ def process_audio_chunks(
     model: PyannoteSegmentationModel,
     chunk_size: int = 160000,
     overlap: int = 16000,
+    progress_callback: Optional[Callable[[float], None]] = None,
 ) -> Tuple[mx.array, np.ndarray]:
     total_samples = audio.shape[1]
     sr = 16000
@@ -427,9 +436,72 @@ def process_audio_chunks(
 
         start += chunk_size - overlap
         current_time = start / sr
+        if progress_callback:
+            # Без eval вычисления отложились бы до конца записи и прогресс стоял бы на месте.
+            mx.eval(all_logits[-1])
+            progress_callback(100.0 * end / total_samples)
 
     full_logits = mx.concatenate(all_logits, axis=0)
     return full_logits, np.array(frame_times)
+
+
+def logits_to_speech_regions(
+    logits: mx.array,
+    frame_times: np.ndarray,
+    audio_duration: float,
+) -> List[Tuple[float, float]]:
+    """
+    Участки речи для распознавания, независимо от того, кто говорит.
+
+    В отличие от сегментов диаризации не теряет реплики короче min_duration.
+    """
+    if logits.shape[0] < 2:
+        return []
+
+    speech = 1.0 - np.array(mx.softmax(logits, axis=-1))[:, NON_SPEECH_CLASS]
+    frame_duration = float(frame_times[1] - frame_times[0])
+
+    spans: List[List[int]] = []
+    in_speech = False
+    for i, probability in enumerate(speech):
+        if not in_speech and probability >= SPEECH_START_PROBABILITY:
+            in_speech = True
+            if not spans or frame_times[i] - frame_times[spans[-1][1] - 1] >= SPEECH_JOIN_PAUSE:
+                spans.append([i, i])
+        elif in_speech and probability < SPEECH_END_PROBABILITY:
+            in_speech = False
+        if in_speech:
+            spans[-1][1] = i + 1
+
+    smoothing_frames = max(1, round(SPEECH_CUT_SMOOTHING / frame_duration))
+    smoothed = np.convolve(speech, np.ones(smoothing_frames) / smoothing_frames, mode='same')
+    max_frames = int(SPEECH_REGION_MAX_DURATION / frame_duration)
+
+    regions: List[Tuple[float, float]] = []
+    for first, last in spans:
+        borders = [first, *_find_cuts(smoothed, first, last, max_frames), last]
+        # Время берём только из frame_times: окна стыкуются со сдвигом, и счёт по номеру кадра
+        # к концу часовой записи ушёл бы на несколько секунд.
+        times = [float(frame_times[border]) for border in borders[:-1]]
+        times.append(float(frame_times[last - 1]) + frame_duration)
+        times[0] = max(0.0, times[0] - SPEECH_PADDING)
+        times[-1] = min(audio_duration, times[-1] + SPEECH_PADDING)
+        regions.extend((start, end) for start, end in zip(times, times[1:]) if end > start)
+    return regions
+
+
+def _find_cuts(speech: np.ndarray, first: int, last: int, max_frames: int) -> List[int]:
+    """Разрезать длинный участок в самом тихом месте его средней части."""
+    length = last - first
+    if length <= max_frames:
+        return []
+    middle_start = first + length // 4
+    cut = middle_start + int(speech[middle_start:last - length // 4].argmin())
+    return [
+        *_find_cuts(speech, first, cut, max_frames),
+        cut,
+        *_find_cuts(speech, cut, last, max_frames),
+    ]
 
 
 def logits_to_segments(
@@ -443,7 +515,7 @@ def logits_to_segments(
 
     probs = mx.softmax(logits, axis=-1)
     predictions = np.array(mx.argmax(probs, axis=-1)).astype(np.int64)
-    predictions[predictions == 0] = -1
+    predictions[predictions == NON_SPEECH_CLASS] = -1
     confidences = np.array(mx.max(probs, axis=-1))
     if silence_threshold > 0:
         predictions = np.where(confidences < silence_threshold, -1, predictions)
@@ -509,21 +581,28 @@ def diarize_audio_mlx(
     chunk_size: int,
     overlap: int,
     silence_threshold: float,
-) -> List[SpeakerSegment]:
+    progress_callback: Optional[Callable[[float], None]] = None,
+) -> Tuple[List[SpeakerSegment], List[Tuple[float, float]]]:
+    """Возвращает сегменты спикеров и участки речи для распознавания."""
     model = _resolve_and_load_model(model_ref)
-    waveform, _ = load_audio(audio_path)
+    waveform, sample_rate = load_audio(audio_path)
     logits, frame_times = process_audio_chunks(
         waveform,
         model,
         chunk_size=chunk_size,
         overlap=overlap,
+        progress_callback=progress_callback,
     )
-    return logits_to_segments(
+    segments = logits_to_segments(
         logits,
         frame_times,
         min_duration=min_duration,
         silence_threshold=silence_threshold,
     )
+    speech_regions = logits_to_speech_regions(
+        logits, frame_times, audio_duration=waveform.shape[1] / sample_rate,
+    )
+    return segments, speech_regions
 
 
 def compute_mfcc_embedding(

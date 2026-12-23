@@ -7,7 +7,7 @@ from .audio_preprocess import preprocess_audio
 from .config import (
     DEFAULT_DIARIZATION_METHOD,
     DEFAULT_DIARIZATION_MODEL,
-    DEFAULT_EMBEDDING_MIN_DURATION,
+    DEFAULT_GIGAAM_MODEL,
     DEFAULT_LLM_API_BASE,
     DEFAULT_LLM_ENABLED,
     DEFAULT_LLM_MODEL,
@@ -59,7 +59,8 @@ class ProcessingOptions:
     preprocess_audio: bool = True
     word_timestamps: bool = True
     diarization_method: str = DEFAULT_DIARIZATION_METHOD
-    transcription_method: str = DEFAULT_TRANSCRIPTION_METHOD  # 'qwen_asr' | 'whisper'
+    transcription_method: str = DEFAULT_TRANSCRIPTION_METHOD  # 'gigaam' | 'whisper' | 'qwen_asr'
+    gigaam_model: str = DEFAULT_GIGAAM_MODEL
     qwen_asr_model: str = DEFAULT_QWEN_ASR_MODEL
     qwen_asr_language: str = DEFAULT_QWEN_ASR_LANGUAGE
     merge_adjacent_roles: bool = DEFAULT_MERGE_ADJACENT_ROLES
@@ -88,6 +89,8 @@ def process_audio_file(
     logging.info('Transcription method: %s', opts.transcription_method)
     if opts.transcription_method == 'qwen_asr':
         logging.info('Qwen ASR model: %s', opts.qwen_asr_model)
+    elif opts.transcription_method == 'gigaam':
+        logging.info('GigaAM model: %s', opts.gigaam_model)
     else:
         logging.info('Whisper model: %s', opts.whisper_model)
     logging.info('Diarization method: %s', opts.diarization_method)
@@ -133,12 +136,14 @@ def process_audio_file(
             logging.info('Audio preprocessing: using cached %s', preprocessed_wav)
         processed_audio_path = preprocessed_wav
 
-    # Stages 1–3a: ASR + diarization + alignment → UNMERGED segments with predicted roles
+    # Stages 1–3a: diarization + ASR + alignment → UNMERGED segments with predicted roles
     if opts.transcription_method == 'qwen_asr':
         alignment = run_qwen_combined(processed_audio_path, opts, cache_dir, emit)
     else:
-        asr_result = run_asr(processed_audio_path, opts, cache_dir, emit)
         diar_result = run_diarization(processed_audio_path, opts, cache_dir, emit)
+        asr_result = run_asr(
+            processed_audio_path, opts, cache_dir, emit, speech_regions=diar_result.speech_regions,
+        )
         alignment = run_alignment(asr_result, diar_result, opts)
         save_json(cache_dir / 'alignment_result.json', alignment.to_dict())
         logging.info('Alignment result saved')

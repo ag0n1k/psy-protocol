@@ -1,5 +1,7 @@
 # ffmpeg: required system dependency (brew install ffmpeg)
 # Версии зафиксированы по рабочему окружению бота (Python 3.13, Apple Silicon).
+onnx-asr[cpu,hub]==0.13.0
+onnxruntime==1.32.0
 mlx-whisper==0.4.3
 mlx-audio==0.3.1
 mlx==0.30.6

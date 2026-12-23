@@ -157,7 +157,7 @@ def _build_full_parser(subparsers) -> argparse.ArgumentParser:
         '--word-smooth-min-words',
         type=int,
         default=DEFAULT_WORD_SMOOTH_MIN_WORDS,
-        help='Сглаживание word-диаризации',
+        help='Сглаживание word-диаризации (только для Whisper)',
     )
     p.add_argument(
         '--word-prob-threshold',
@@ -185,7 +185,7 @@ def _build_full_parser(subparsers) -> argparse.ArgumentParser:
     p.add_argument(
         '--transcription-method',
         default=DEFAULT_TRANSCRIPTION_METHOD,
-        choices=['whisper', 'qwen_asr'],
+        choices=['gigaam', 'whisper', 'qwen_asr'],
         help='Метод транскрибации',
     )
     p.add_argument(
@@ -240,7 +240,7 @@ def _build_asr_parser(subparsers) -> argparse.ArgumentParser:
     p.add_argument(
         '--transcription-method',
         default=DEFAULT_TRANSCRIPTION_METHOD,
-        choices=['whisper', 'qwen_asr'],
+        choices=['gigaam', 'whisper'],
     )
     return p
 
@@ -343,7 +343,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument('--swap', action='store_true')
     parser.add_argument(
-        '--transcription-method', default=DEFAULT_TRANSCRIPTION_METHOD, choices=['whisper', 'qwen_asr'],
+        '--transcription-method',
+        default=DEFAULT_TRANSCRIPTION_METHOD,
+        choices=['gigaam', 'whisper', 'qwen_asr'],
     )
     parser.add_argument('--qwen-asr-model', default=DEFAULT_QWEN_ASR_MODEL)
     parser.add_argument(
@@ -407,6 +409,7 @@ def _run_full(args) -> None:
 def _run_asr(args) -> None:
     from pathlib import Path
     from .stages.asr import run_asr
+    from .stages.diarization_stage import run_diarization
     from .audio_preprocess import preprocess_audio
 
     opts = _options_from_args(args)
@@ -422,7 +425,14 @@ def _run_asr(args) -> None:
             preprocess_audio(str(audio_path), str(preprocessed_wav))
         processed = preprocessed_wav
 
-    result = run_asr(processed, opts, cache_dir, emit=lambda *_: None)
+    speech_regions = []
+    if opts.transcription_method == 'gigaam':
+        speech_regions = run_diarization(
+            processed, opts, cache_dir, emit=lambda *_: None,
+        ).speech_regions
+    result = run_asr(
+        processed, opts, cache_dir, emit=lambda *_: None, speech_regions=speech_regions,
+    )
     logging.info('ASR done: %d segments, %d words', len(result.segments), len(result.words))
 
 

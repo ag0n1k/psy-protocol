@@ -24,7 +24,7 @@ class AsrResult:
     text: str
     segments: list[AsrSegment]
     words: list[AsrWord]  # empty for qwen_asr path
-    method: str           # 'whisper' | 'qwen_asr'
+    method: str           # 'gigaam' | 'whisper'
     model: str
 
     def to_dict(self) -> dict:
@@ -66,6 +66,7 @@ class DiarizationResult:
     segments: list  # list[SpeakerSegment]
     method: str
     params: dict[str, Any]
+    speech_regions: list[tuple[float, float]] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -75,6 +76,7 @@ class DiarizationResult:
                 for s in self.segments
             ],
             'params': self.params,
+            'speech_regions': self.speech_regions,
         }
 
     @classmethod
@@ -88,6 +90,7 @@ class DiarizationResult:
             segments=segments,
             method=data.get('method', ''),
             params=data.get('params', {}),
+            speech_regions=[(start, end) for start, end in data.get('speech_regions', [])],
         )
 
 

@@ -1,12 +1,48 @@
 import logging
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Dict, List, Tuple
 
 from ..config import WHISPER_DECODING_OPTIONS
+from ..gigaam_transcribe import transcribe_regions
 from ..io_utils import load_json, save_json, save_text
 from ..models import AsrResult, AsrSegment, AsrWord
 from ..text_outputs import save_sentences_txt
 from ..whisper_transcribe import extract_words, transcribe_audio
+
+
+def _describe_settings(opts, speech_regions: List[Tuple[float, float]]) -> Dict:
+    """Всё, от чего зависит распознанный текст: при любом отличии кэш недействителен."""
+    if opts.transcription_method == 'gigaam':
+        return {
+            'model': opts.gigaam_model,
+            'speech_regions': [list(region) for region in speech_regions],
+        }
+    return {
+        'model': opts.whisper_model,
+        'word_timestamps': opts.word_timestamps,
+        'decoding_options': WHISPER_DECODING_OPTIONS,
+    }
+
+
+def _transcribe(
+    audio_path: Path,
+    opts,
+    speech_regions: List[Tuple[float, float]],
+    progress_callback: Callable[[float], None],
+) -> Dict:
+    if opts.transcription_method == 'gigaam':
+        return transcribe_regions(
+            str(audio_path),
+            speech_regions,
+            opts.gigaam_model,
+            progress_callback=progress_callback,
+        )
+    return transcribe_audio(
+        str(audio_path),
+        opts.whisper_model,
+        word_timestamps=opts.word_timestamps,
+        progress_callback=progress_callback,
+    )
 
 
 def run_asr(
@@ -14,99 +50,62 @@ def run_asr(
     opts,
     cache_dir: Path,
     emit: Callable,
+    speech_regions: List[Tuple[float, float]],
 ) -> AsrResult:
-    """Stage 1: ASR transcription with caching. Returns AsrResult."""
-    transcript_json_path = cache_dir / 'transcript.json'
-    transcript_txt_path = cache_dir / 'transcript.txt'
-    transcript_meta_path = cache_dir / 'transcript_meta.json'
-    whisper_segments_path = cache_dir / 'whisper_segments.json'
-    sentences_txt_path = cache_dir / 'sentences.txt'
-    asr_result_path = cache_dir / 'asr_result.json'
+    """
+    Stage 2: ASR transcription with caching. Returns AsrResult.
 
-    use_word_timestamps = opts.word_timestamps
+    У каждого движка свой кэш, поэтому переключение между результатами мгновенное.
+    transcript.txt, sentences.txt и asr_result.json описывают последний прогон.
+    """
+    method = opts.transcription_method
+    transcript_path = cache_dir / f'transcript_{method}.json'
+    settings_path = cache_dir / f'transcript_{method}_meta.json'
+    settings = _describe_settings(opts, speech_regions)
 
-    transcript_meta = {
-        'transcription_method': opts.transcription_method,
-        'whisper_model': opts.whisper_model,
-        'word_timestamps': use_word_timestamps,
-        'decoding_options': WHISPER_DECODING_OPTIONS,
-    }
-
-    cache_valid = transcript_json_path.exists() and not opts.force_whisper
-    if cache_valid:
-        cached_meta = load_json(transcript_meta_path) if transcript_meta_path.exists() else None
-        if cached_meta != transcript_meta:
-            logging.info('Transcription settings changed or unknown, invalidating cache')
-            cache_valid = False
-
-    if cache_valid:
-        logging.info('Transcription: loading from cache %s', transcript_json_path)
-        whisper_result = load_json(transcript_json_path)
-        emit('whisper', 80.0, 'Transcript loaded from cache')
-    else:
-        emit('whisper', 5.0, 'Transcription started')
-
-        def transcription_progress(percent: float) -> None:
-            mapped = 5.0 + (75.0 * (percent / 100.0))
-            emit('whisper', mapped, f'Transcription {int(percent)}%')
-
-        logging.info('Whisper: starting transcription (word_timestamps=%s)', use_word_timestamps)
-        whisper_result = transcribe_audio(
-            str(audio_path),
-            opts.whisper_model,
-            word_timestamps=use_word_timestamps,
-            progress_callback=transcription_progress,
-        )
-        save_json(transcript_json_path, whisper_result)
-        save_json(transcript_meta_path, transcript_meta)
-        logging.info('Transcription: cache saved %s', transcript_json_path)
-        emit('whisper', 80.0, 'Transcription completed')
-
-    # Пишем и при чтении из кэша: этот же файл перезаписывает повторный прогон через Qwen.
-    save_text(transcript_txt_path, whisper_result.get('text', ''))
-    logging.info('Whisper: transcript saved %s', transcript_txt_path)
-
-    whisper_segments = whisper_result.get('segments', [])
-
-    if not cache_valid or not whisper_segments_path.exists():
-        save_json(whisper_segments_path, {'segments': whisper_segments})
-        logging.info('Whisper: segments saved %s', whisper_segments_path)
-    else:
-        logging.info('Whisper: segments from cache %s', whisper_segments_path)
-        whisper_segments_payload = load_json(whisper_segments_path)
-        whisper_segments = whisper_segments_payload.get('segments', [])
-
-    if not cache_valid or not sentences_txt_path.exists():
-        save_sentences_txt(sentences_txt_path, whisper_segments)
-        logging.info('Sentences TXT: %s', sentences_txt_path)
-
-    words_raw = (
-        extract_words(whisper_result, prob_threshold=opts.word_prob_threshold)
-        if use_word_timestamps
-        else []
+    cache_valid = (
+        not opts.force_whisper
+        and transcript_path.exists()
+        and settings_path.exists()
+        and load_json(settings_path) == settings
     )
-    if use_word_timestamps and words_raw:
-        logging.info('Whisper: word timestamps %d', len(words_raw))
-
-    segments = [
-        AsrSegment(
-            start=float(seg.get('start', 0.0)),
-            end=float(seg.get('end', 0.0)),
-            text=seg.get('text', '').strip(),
+    if cache_valid:
+        logging.info('Transcription: loading from cache %s', transcript_path)
+        transcript = load_json(transcript_path)
+    else:
+        logging.info('Transcription: starting, method=%s', method)
+        transcript = _transcribe(
+            audio_path,
+            opts,
+            speech_regions,
+            progress_callback=lambda percent: emit(
+                'whisper', 55.0 + 0.4 * percent, f'Transcription {int(percent)}%',
+            ),
         )
-        for seg in whisper_segments
-    ]
-    words = [
-        AsrWord(start=float(w['start']), end=float(w['end']), word=w['word'])
-        for w in words_raw
-    ]
+        save_json(transcript_path, transcript)
+        save_json(settings_path, settings)
+        logging.info('Transcription: cache saved %s', transcript_path)
+    emit('whisper', 95.0, 'Transcription ready')
+
     result = AsrResult(
-        text=whisper_result.get('text', ''),
-        segments=segments,
-        words=words,
-        method='whisper',
-        model=opts.whisper_model,
+        text=transcript.get('text', ''),
+        segments=[
+            AsrSegment(
+                start=float(segment.get('start', 0.0)),
+                end=float(segment.get('end', 0.0)),
+                text=segment.get('text', '').strip(),
+            )
+            for segment in transcript.get('segments', [])
+        ],
+        words=[
+            AsrWord(start=word['start'], end=word['end'], word=word['word'])
+            for word in extract_words(transcript, prob_threshold=opts.word_prob_threshold)
+        ],
+        method=method,
+        model=settings['model'],
     )
-    save_json(asr_result_path, result.to_dict())
-    logging.info('ASR result saved %s', asr_result_path)
+    save_text(cache_dir / 'transcript.txt', result.text)
+    save_sentences_txt(cache_dir / 'sentences.txt', transcript.get('segments', []))
+    save_json(cache_dir / 'asr_result.json', result.to_dict())
+    logging.info('ASR result: %d segments, %d words', len(result.segments), len(result.words))
     return result
