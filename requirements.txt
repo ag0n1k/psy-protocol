@@ -1,14 +1,15 @@
 # ffmpeg: required system dependency (brew install ffmpeg)
-mlx-whisper
-mlx-audio
-mlx
-mlx-lm
-numpy
-torch
-torchaudio
-speechbrain
-python-docx
-huggingface_hub
-openai
-aiogram
+# Версии зафиксированы по рабочему окружению бота (Python 3.13, Apple Silicon).
+mlx-whisper==0.4.3
+mlx-audio==0.3.1
+mlx==0.30.6
+mlx-lm==0.30.5
+numpy==2.4.2
+torch==2.10.0
+torchaudio==2.10.0
+speechbrain==1.0.3
+python-docx==1.2.0
+huggingface_hub==1.5.0
+openai==2.24.0
+aiogram==3.25.0
 # pyannote.audio>=3.1  # optional: only for diarization_method=pyannote_pipeline
