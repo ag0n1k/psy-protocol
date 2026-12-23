@@ -180,7 +180,7 @@ def _build_full_parser(subparsers) -> argparse.ArgumentParser:
     p.add_argument(
         '--swap',
         action='store_true',
-        help='Поменять К↔Т (shortcut для --speaker-map SPEAKER_00=Т,SPEAKER_01=К)',
+        help='Поменять местами автоматически определённые роли К↔Т',
     )
     p.add_argument(
         '--transcription-method',
@@ -360,8 +360,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _options_from_args(args) -> ProcessingOptions:
     speaker_map = getattr(args, 'speaker_map', None)
-    if getattr(args, 'swap', False) and not speaker_map:
-        speaker_map = 'SPEAKER_00=Т,SPEAKER_01=К'
     llm_tasks_raw = getattr(args, 'llm_tasks', ','.join(DEFAULT_LLM_TASKS))
     llm_tasks = [t.strip() for t in llm_tasks_raw.split(',') if t.strip()]
     return ProcessingOptions(
@@ -370,6 +368,7 @@ def _options_from_args(args) -> ProcessingOptions:
         whisper_model=getattr(args, 'whisper_model', DEFAULT_WHISPER_MODEL),
         diarization_model=getattr(args, 'diarization_model', DEFAULT_DIARIZATION_MODEL),
         speaker_map=speaker_map,
+        swap_roles=getattr(args, 'swap', False) and not speaker_map,
         fio=getattr(args, 'fio', ''),
         group=getattr(args, 'group', ''),
         date=getattr(args, 'date', ''),
@@ -456,8 +455,6 @@ def _run_align(args) -> None:
     from .io_utils import load_json, save_json
 
     opts = _options_from_args(args)
-    if getattr(args, 'swap', False) and not opts.speaker_map:
-        opts.speaker_map = 'SPEAKER_00=Т,SPEAKER_01=К'
 
     cache_dir = Path(args.cache_dir).expanduser()
     asr_result = AsrResult.from_dict(load_json(cache_dir / 'asr_result.json'))

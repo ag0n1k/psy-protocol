@@ -37,6 +37,7 @@ class ProcessingOptions:
     whisper_model: str = DEFAULT_WHISPER_MODEL
     diarization_model: str = DEFAULT_DIARIZATION_MODEL
     speaker_map: Optional[str] = None
+    swap_roles: bool = False
     fio: str = ''
     group: str = ''
     date: str = ''

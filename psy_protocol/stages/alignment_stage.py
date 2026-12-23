@@ -10,11 +10,15 @@ from ..roles import map_speakers_to_roles, parse_speaker_map
 from ..text_postprocess import postprocess_replica_text
 from .diarization_stage import run_diarization
 
+OPPOSITE_ROLE = {'К': 'Т', 'Т': 'К'}
+
 
 def _make_replicas_with_roles(raw_segments: List[dict], opts) -> List[Replica]:
     """Assign roles to raw speaker-labeled segments and return Replica list."""
     explicit_map = parse_speaker_map(opts.speaker_map)
     role_map = map_speakers_to_roles(raw_segments, explicit_map)
+    if opts.swap_roles:
+        role_map = {speaker: OPPOSITE_ROLE[role] for speaker, role in role_map.items()}
     result = []
     for seg in raw_segments:
         speaker = seg['speaker']
@@ -104,8 +108,7 @@ def run_qwen_combined(
         emit('whisper', 95.0, 'Qwen per-segment transcription done')
 
     full_text = ' '.join(r['text'] for r in replicas)
-    if not transcript_txt_path.exists() or force:
-        save_text(transcript_txt_path, full_text)
+    save_text(transcript_txt_path, full_text)
     if not transcript_json_path.exists() or force:
         save_json(transcript_json_path, {'text': full_text, 'segments': replicas})
 

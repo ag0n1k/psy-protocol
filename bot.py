@@ -71,12 +71,11 @@ DONATE_INTRO = (
 PRESETS: Dict[str, Dict[str, Any]] = {
     "other_approach": {
         "label": "🎙 Попробовать иначе",
-        "transcription_method": "whisper",
+        "transcription_method": "qwen_asr",
     },
     "swap": {
         "label": "🔄 Поменять К↔Т",
-        "speaker_map": "SPEAKER_00=Т,SPEAKER_01=К",
-        "force_diarization": False,
+        "swap_roles": True,
     },
     "raw_text": {
         "label": "📄 Сырой текст",
